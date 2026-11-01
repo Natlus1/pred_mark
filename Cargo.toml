@@ -1,0 +1,22 @@
+[package]
+name = "polymarket-orderbook"
+version = "0.1.0"
+edition = "2024"
+description = "A resilient Polymarket CLOB order-book client"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+dotenvy = "0.15"
+futures-util = "0.3"
+polymarket_client_sdk_v2 = { version = "0.8", default-features = false, features = ["clob"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+rust_decimal_macros = "1"
