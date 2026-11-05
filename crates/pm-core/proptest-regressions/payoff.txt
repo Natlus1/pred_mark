@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1ba6d1412ee93b887bb5db906c8f09e78c494d6b979701559d6c6382338529fd # shrinks to position = Position { holdings: {(MarketIndex(0), Yes): 0, (MarketIndex(0), No): 0, (MarketIndex(1), Yes): 0, (MarketIndex(1), No): 0, (MarketIndex(2), Yes): 0, (MarketIndex(2), No): 0}, cash: $0 }, target = 0, amount = 1

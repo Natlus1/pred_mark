@@ -1,0 +1,22 @@
+[package]
+name = "pm-venue-paper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Paper venue: simulated execution against the live book, for dry run"
+
+[dependencies]
+pm-core.workspace = true
+pm-md.workspace = true
+pm-signal.workspace = true
+pm-venue.workspace = true
+
+async-trait.workspace = true
+rust_decimal.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

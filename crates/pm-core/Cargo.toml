@@ -1,0 +1,18 @@
+[package]
+name = "pm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Domain primitives for the Polymarket market maker: ids, exact money, payoff algebra, clock"
+
+# Deliberately no I/O and no networking. This crate must stay testable with zero
+# external state so the risk and payoff algebra can be property-tested in isolation.
+[dependencies]
+rust_decimal.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
+proptest.workspace = true

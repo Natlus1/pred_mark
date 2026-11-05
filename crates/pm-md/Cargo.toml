@@ -1,0 +1,20 @@
+[package]
+name = "pm-md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Market data: L2 books, event discovery, latency and clock-skew estimation"
+
+[dependencies]
+pm-core.workspace = true
+
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

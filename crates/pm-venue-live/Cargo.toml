@@ -1,0 +1,18 @@
+[package]
+name = "pm-venue-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Live Polymarket venue: the only crate that depends on the vendor SDK"
+
+# ARCHITECTURAL RULE: `polymarket_client_sdk_v2` appears in exactly one Cargo.toml in
+# this workspace, and this is it. Everything else codes against the `pm-venue` traits.
+# That is what keeps the paper and replay venues cheap to build and what contains SDK
+# churn to a single anti-corruption layer.
+[dependencies]
+pm-core.workspace = true
+
+anyhow.workspace = true
+polymarket_client_sdk_v2 = { workspace = true, features = ["clob"] }
+tracing.workspace = true

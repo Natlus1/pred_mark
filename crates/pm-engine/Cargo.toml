@@ -1,0 +1,21 @@
+[package]
+name = "pm-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The runtime decision core: one market's state in, a quote plan out"
+
+[dependencies]
+pm-core.workspace = true
+pm-rewards.workspace = true
+pm-oms.workspace = true
+pm-risk.workspace = true
+pm-signal.workspace = true
+pm-strategy.workspace = true
+pm-venue.workspace = true
+
+rust_decimal.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

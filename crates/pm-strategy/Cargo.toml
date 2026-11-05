@@ -1,0 +1,16 @@
+[package]
+name = "pm-strategy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Quote engine and quote differ"
+
+[dependencies]
+pm-core.workspace = true
+pm-rewards.workspace = true
+
+rust_decimal.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

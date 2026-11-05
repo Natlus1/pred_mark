@@ -1,22 +1,58 @@
-[package]
-name = "polymarket-orderbook"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "A resilient Polymarket CLOB order-book client"
 license = "MIT"
+rust-version = "1.89"
 
-[dependencies]
-anyhow = "1"
-dotenvy = "0.15"
-futures-util = "0.3"
-polymarket_client_sdk_v2 = { version = "0.8", default-features = false, features = ["clob"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rust_decimal = { version = "1", features = ["serde-with-str"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+[workspace.dependencies]
+# Internal crates. Paths only; versions are irrelevant until anything is published.
+pm-core = { path = "crates/pm-core" }
+pm-md = { path = "crates/pm-md" }
+pm-venue = { path = "crates/pm-venue" }
+pm-venue-paper = { path = "crates/pm-venue-paper" }
+pm-oms = { path = "crates/pm-oms" }
+pm-risk = { path = "crates/pm-risk" }
+pm-signal = { path = "crates/pm-signal" }
+pm-strategy = { path = "crates/pm-strategy" }
+pm-scan = { path = "crates/pm-scan" }
+pm-rewards = { path = "crates/pm-rewards" }
+pm-engine = { path = "crates/pm-engine" }
+pm-venue-live = { path = "crates/pm-venue-live" }
 
-[dev-dependencies]
+# Money is always exact. No floating point ever reaches a price, a size, or a risk
+# comparison -- see the invariants section of the plan.
+rust_decimal = { version = "1", features = ["serde-with-str", "maths"] }
 rust_decimal_macros = "1"
+
+anyhow = "1"
+thiserror = "2"
+# `rc` is required because every id newtype wraps `Arc<str>` -- ids are cloned into
+# every event and journal record, so cloning must be a refcount bump.
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "time"] }
+
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+dotenvy = "0.15"
+polymarket_client_sdk_v2 = { version = "0.8", default-features = false }
+
+async-trait = "0.1"
+proptest = "1"
+
+[profile.release]
+# A market maker's tail latency matters more than its throughput. LTO and a single
+# codegen unit buy a few percent; `panic = "abort"` is deliberately NOT set, because
+# the supervisor needs to unwind, cancel resting orders, and journal the panic.
+lto = "thin"
+codegen-units = 1
+debug = 1

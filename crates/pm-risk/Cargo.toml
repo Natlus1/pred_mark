@@ -1,0 +1,18 @@
+[package]
+name = "pm-risk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Risk engine: fill scenarios, exact discrete risk measures, band machine"
+
+# Pure. No I/O, no venue, no async -- so the risk math can be brute-force validated.
+[dependencies]
+pm-core.workspace = true
+
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
+proptest.workspace = true

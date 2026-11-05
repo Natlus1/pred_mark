@@ -1,0 +1,20 @@
+[package]
+name = "pm-oms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Order manager: lifecycle state machine, reservation ledger, pre-trade gate"
+
+# No venue dependency and no networking. The OMS owns state and makes decisions; the
+# plumbing that carries those decisions to a venue lives behind the pm-venue traits.
+[dependencies]
+pm-core.workspace = true
+
+rust_decimal.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
+proptest.workspace = true

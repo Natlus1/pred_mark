@@ -1,0 +1,19 @@
+[package]
+name = "pm-venue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Venue abstraction: the trait the strategy codes against, and its domain types"
+
+# NO dependency on the vendor SDK. That lives exclusively in pm-venue-live, which
+# translates SDK types into these at a single boundary.
+[dependencies]
+pm-core.workspace = true
+
+async-trait.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true

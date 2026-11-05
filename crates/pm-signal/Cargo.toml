@@ -1,0 +1,15 @@
+[package]
+name = "pm-signal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Signals: cross-market fair value, basket edge, order flow, realised volatility"
+
+[dependencies]
+pm-core.workspace = true
+
+rust_decimal.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

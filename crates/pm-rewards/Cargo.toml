@@ -1,0 +1,15 @@
+[package]
+name = "pm-rewards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The Polymarket liquidity-reward scoring model, in one place"
+
+[dependencies]
+pm-core.workspace = true
+
+rust_decimal.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

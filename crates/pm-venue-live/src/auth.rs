@@ -1,3 +1,11 @@
+//! CLOB credential creation and derivation.
+//!
+//! Carried forward from the skeleton unchanged in behaviour. Implements Polymarket's
+//! L1 create-or-derive flow: the wallet private key signs an EIP-712 authentication
+//! message locally, and the venue returns nonce-0 API credentials.
+//!
+//! The private key is never printed. The three returned values are themselves secrets.
+
 use std::{env, str::FromStr as _};
 
 use anyhow::{Context as _, Result, bail};
@@ -9,12 +17,15 @@ use polymarket_client_sdk_v2::{
 
 const DEFAULT_CLOB_API_URL: &str = "https://clob.polymarket.com";
 
-/// Creates nonce-0 CLOB credentials or derives the existing credentials.
-/// Only dotenv-compatible credential lines are written to stdout.
+/// Creates nonce-0 CLOB credentials, or derives the existing ones.
+///
+/// Writes only dotenv-compatible credential lines to stdout, so the output can be
+/// redirected straight into a `.env` file. Diagnostics go to stderr.
 pub async fn print_clob_credentials() -> Result<()> {
     let private_key = env::var(PRIVATE_KEY_VAR).with_context(|| {
         format!(
-            "{PRIVATE_KEY_VAR} is missing; copy .env.example to .env and set your wallet private key"
+            "{PRIVATE_KEY_VAR} is missing; copy .env.example to .env and set your wallet \
+             private key"
         )
     })?;
     let private_key = private_key.trim();

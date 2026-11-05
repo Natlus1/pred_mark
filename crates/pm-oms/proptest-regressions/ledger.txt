@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 75f4ff5969e9f8c110188aa8eae5aa436cd590d046fe7797bf26da2609d960cd # shrinks to ops = [AcquireSell(38), SetChain(0), SetChain(38)]

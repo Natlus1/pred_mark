@@ -1,0 +1,41 @@
+[package]
+name = "pm-bot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Polymarket neg-risk market maker"
+
+[[bin]]
+name = "pm"
+path = "src/main.rs"
+
+[dependencies]
+pm-core.workspace = true
+pm-engine.workspace = true
+pm-md.workspace = true
+pm-oms.workspace = true
+pm-rewards.workspace = true
+pm-risk.workspace = true
+pm-scan.workspace = true
+pm-signal.workspace = true
+pm-strategy.workspace = true
+pm-venue.workspace = true
+pm-venue-live.workspace = true
+pm-venue-paper.workspace = true
+
+anyhow.workspace = true
+dotenvy.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+rust_decimal.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
