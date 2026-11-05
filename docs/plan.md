@@ -140,9 +140,20 @@ exceeds `c` times the light one, past which the quote is scored as though the li
 were absent. The cap is a *floor on the light leg*, rounded up onto the size lot — the
 fraction form left legs at 50:16.66, a ratio of 3.0006 breaching the bound it enforced.
 
-**`band_holds_a_quote` was too strict** at `>= 2·tick`. A 1.5¢ band on a 1¢ grid admits a
-quote at 1¢ scoring `((1.5-1)/1.5)² = 0.111`; the scanner was hiding those markets from
-an engine that can quote them.
+**The snap costs a tick, so the band needs two.** `band_holds_a_quote` was `>= 2·tick`,
+was loosened to `> tick` on the reasoning that a 1.5¢ band on a 1¢ grid admits a quote
+at 1¢ scoring `((1.5-1)/1.5)² = 0.111`, and is `>= 2·tick` again. The loosening was
+wrong: both legs snap *down* onto the grid — a snap must never make a quote more
+aggressive than asked for — which moves each leg *away* from fair value by up to one
+more tick. At `fv = 0.4293, h = 0.06`, the YES leg lands 0.0693 out, past a 0.065 band,
+scoring nothing. So a chosen `h` is only safe when `h + tick <= v`, which with `h >=
+tick` needs `v >= 2·tick`; `candidates()` now stops at `v - tick` rather than `v`.
+
+This was not reasoned out — it was **read off the soak's own recordings**, which logged
+rungs at `h/v = 1.03`. The measurement loop found a bug in the thing it was built to
+measure, within an hour of being wired up. The matching lesson for the fitter: it counts
+*usable* rungs, so an ineligible sample refuses with `have: 0` instead of reporting a
+full one.
 
 **Two unit errors in the competition figure.** Band depth is distance-weighted, so
 subtracting our own *raw* share count over-subtracts. And our orders are quoted in token
@@ -193,6 +204,9 @@ heartbeat ticks=160 open_orders=8 legs_per_market=[0, 2, 2, 2, 2, 0] free=304
 Eight paired orders, the lapsed market declined, zero alarms. **Odd numbers in
 `legs_per_market` are the signal to investigate** — that asymmetry is what found the
 lone-leg bug, and an aggregate count would have hidden it.
+
+Every recorded rung must also satisfy `half_spread <= max_spread`. A rung outside its
+own band earned nothing while it rested, and the fitter will not count it.
 
 ## What a longer soak has to produce
 

@@ -118,9 +118,17 @@ impl Bucket {
 /// Least squares on `ln(rate) = ln(at_mid) + k * ln(u)`, which is exact in `Decimal`
 /// through the `maths` feature rather than going via floats.
 pub fn fit_fill_curve(observations: &[RungObservation]) -> Result<FillCurve, FitRefusal> {
-    if observations.len() < MIN_RUNGS {
+    // Count what is *usable*, not what was recorded. A rung that rested outside its
+    // band carries no information about the fill curve, and counting it would let a bot
+    // quoting ineligibly report "not enough data yet" indefinitely — the same refusal a
+    // healthy bot shows in its first hour, which is the one confusion this must avoid.
+    let usable: Vec<(&RungObservation, Decimal)> = observations
+        .iter()
+        .filter_map(|observation| Some((observation, observation.closeness()?)))
+        .collect();
+    if usable.len() < MIN_RUNGS {
         return Err(FitRefusal::TooFewRungs {
-            have: observations.len(),
+            have: usable.len(),
             need: MIN_RUNGS,
         });
     }
@@ -128,10 +136,7 @@ pub fn fit_fill_curve(observations: &[RungObservation]) -> Result<FillCurve, Fit
     // Bucket by closeness, so repeated quoting at one distance becomes one data point
     // rather than a thousand identical ones.
     let mut buckets: BTreeMap<i64, Bucket> = BTreeMap::new();
-    for observation in observations {
-        let Some(u) = observation.closeness() else {
-            continue;
-        };
+    for (observation, u) in usable {
         let key = (u / BUCKET_WIDTH).floor();
         let key = i64::try_from(key).unwrap_or(0);
         let entry = buckets.entry(key).or_insert(Bucket {
@@ -274,6 +279,29 @@ mod tests {
             fit_fill_curve(&few),
             Err(FitRefusal::TooFewRungs { .. })
         ));
+    }
+
+    #[test]
+    fn rungs_that_rested_outside_their_band_do_not_count_towards_the_sample() {
+        // A real bug produced exactly this: a snap pushed both legs past `v`, so every
+        // rung recorded `h > v`. Those carry no information about the fill curve, and
+        // the refusal must say the sample is empty rather than claim it is full.
+        let ineligible: Vec<RungObservation> = (0..MIN_RUNGS * 2)
+            .map(|_| RungObservation {
+                half_spread: dec!(0.067),
+                max_spread: dec!(0.065),
+                resting_seconds: Decimal::from(SECONDS_PER_DAY),
+                outcome: RungOutcome::Neither,
+            })
+            .collect();
+        assert_eq!(
+            fit_fill_curve(&ineligible),
+            Err(FitRefusal::TooFewRungs {
+                have: 0,
+                need: MIN_RUNGS
+            }),
+            "ineligible rungs must not pad the count"
+        );
     }
 
     #[test]

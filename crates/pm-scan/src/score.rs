@@ -616,12 +616,13 @@ mod tests {
     }
 
     #[test]
-    fn a_band_with_no_price_strictly_inside_it_is_refused_before_anything_is_computed() {
-        // A 1-cent band on a 1-cent grid: the only grid price inside the band is the
-        // band edge, where the weight is zero. Eligible in principle, worth nothing in
-        // practice.
+    fn a_band_with_no_room_for_the_snap_is_refused_before_anything_is_computed() {
+        // Both legs snap down onto the grid, moving each away from fair value by up to
+        // a tick, so a band needs two ticks of room rather than one. A 1.5-cent band on
+        // a 1-cent grid looks quotable and is not: its legs land outside and score
+        // nothing.
         let observation = MarketObservation {
-            reward_max_spread_cents: dec!(1),
+            reward_max_spread_cents: dec!(1.5),
             tick_size: dec!(0.01),
             band_depth: dec!(1000),
             days_to_resolution: dec!(5),
@@ -633,10 +634,10 @@ mod tests {
             Verdict::Skip(SkipReason::BandTooNarrowForTick)
         );
 
-        // One tick, not two. A 1.5-cent band holds a quote at one cent, and refusing
-        // it here would hide from the scanner a market the band solver can quote.
+        // Two cents is the boundary, and the scanner must agree with the solver about
+        // it or it hides markets the engine could quote.
         let wider = MarketObservation {
-            reward_max_spread_cents: dec!(1.5),
+            reward_max_spread_cents: dec!(2),
             ..observation
         };
         assert_ne!(

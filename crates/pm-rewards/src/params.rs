@@ -81,18 +81,21 @@ impl RewardParams {
 
     /// Whether the band is wide enough to hold a quote at all.
     ///
-    /// The test is **strict**: there must be a grid price strictly *inside* the band,
-    /// so `max_spread > tick`. An order resting exactly `max_spread` from the midpoint
-    /// is eligible and scores `w(v) = 0`, which is adverse selection bought at full
-    /// price — eligibility and earning are different questions.
+    /// The bound is **two** ticks, for a reason that is not obvious.
     ///
-    /// Note the bound is one tick, not two. A 1.5-cent band on a 1-cent grid admits a
-    /// quote at one cent, scoring `((1.5-1)/1.5)^2 = 0.111`; an earlier version of this
-    /// function demanded two ticks and would have refused that market outright. The
-    /// band solver in `pm-strategy` enumerates the same window and disagreeing with it
-    /// here would make the scanner reject markets the engine can quote.
+    /// A quote needs `h >= tick` to be representable at all. But both legs snap *down*
+    /// onto the grid — a snap must never make a quote more aggressive than asked for —
+    /// and that moves each leg *away* from fair value by up to one more tick. So a
+    /// chosen `h` only keeps both legs eligible if `h + tick <= max_spread`, and with
+    /// `h >= tick` that needs `max_spread >= 2 * tick`.
+    ///
+    /// This went back and forth. It was `>= 2*tick`, was loosened to `> tick` on the
+    /// reasoning that a 1.5-cent band on a 1-cent grid admits a quote at one cent, and
+    /// is now `>= 2*tick` again — because that quote's snapped legs land up to two
+    /// cents out, outside the band, scoring nothing. The soak's own recordings showed
+    /// rungs at `h/v = 1.03`, which is what settled it.
     pub fn band_holds_a_quote(&self, tick: Decimal) -> bool {
-        tick > Decimal::ZERO && self.max_spread > tick
+        tick > Decimal::ZERO && self.max_spread >= tick * Decimal::TWO
     }
 }
 
@@ -139,17 +142,18 @@ mod tests {
     }
 
     #[test]
-    fn a_band_must_hold_a_price_strictly_inside_it() {
-        // One tick, not two. A 1.5-cent band on a 1-cent grid holds a quote at one
-        // cent; demanding two ticks would refuse a market the band solver can quote.
+    fn a_band_must_leave_room_for_both_legs_after_snapping() {
+        // Two ticks, not one. A 1.5-cent band on a 1-cent grid looks like it holds a
+        // quote at one cent -- but both legs snap down and land up to two cents from
+        // fair value, outside the band, scoring nothing.
         let narrow = RewardParams::from_venue(dec!(1.5), qty(dec!(50)), dec!(600));
-        assert!(narrow.band_holds_a_quote(dec!(0.01)));
+        assert!(!narrow.band_holds_a_quote(dec!(0.01)));
+        // The same band on a finer grid is fine: the snap can only move a leg by a tick.
+        assert!(narrow.band_holds_a_quote(dec!(0.001)));
 
-        // Exactly one tick wide holds nothing: the only grid price inside the band is
-        // the band edge itself, where the weight is zero.
-        let exact = RewardParams::from_venue(dec!(1), qty(dec!(50)), dec!(600));
-        assert!(!exact.band_holds_a_quote(dec!(0.01)));
-        assert!(exact.band_holds_a_quote(dec!(0.001)));
+        // Exactly two ticks is the boundary, and it holds.
+        let exact = RewardParams::from_venue(dec!(2), qty(dec!(50)), dec!(600));
+        assert!(exact.band_holds_a_quote(dec!(0.01)));
 
         let wide = RewardParams::from_venue(dec!(6.5), qty(dec!(50)), dec!(600));
         assert!(wide.band_holds_a_quote(dec!(0.01)));

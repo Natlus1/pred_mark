@@ -43,7 +43,9 @@ group should be 1.
 ## Workspace layout
 
 For how these fit together — dependency graph, the trading loop, the order lifecycle —
-see [docs/architecture.md](docs/architecture.md).
+see [docs/architecture.md](docs/architecture.md). For what they *compute* — the
+objective, the reward rule, fair value, the fill-curve fit, every formula and which
+constants are still guesses — see [docs/model.md](docs/model.md).
 
 
 | Crate | Contents |

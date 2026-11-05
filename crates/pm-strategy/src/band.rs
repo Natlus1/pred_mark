@@ -248,10 +248,21 @@ impl BandChoice {
     }
 }
 
-/// Every tick strictly inside the eligible window, innermost first.
+/// Every tick that keeps **both legs** inside the band after snapping, innermost first.
 ///
-/// Strictly inside: a quote resting exactly `v` from the mid is eligible and scores
-/// `w(v) = 0`, so posting there is adverse selection bought at full price.
+/// Two separate reasons the window is tighter than `h < v`:
+///
+/// * A quote resting exactly `v` from the mid is eligible and scores `w(v) = 0`, so
+///   posting there is adverse selection bought at full price.
+/// * **Snapping moves a leg outward.** Both legs round *down* onto the grid — correct,
+///   because a snap must never make a quote more aggressive than asked for — and for
+///   the YES bid that means further *below* fair value, while for the NO bid it means a
+///   higher YES-space ask. Either way the distance from fair value grows by up to one
+///   tick. So `h` is eligible only if `h + tick <= v`.
+///
+/// Found in the soak's own recordings: rungs logged at `h/v` of 1.03 on a 6.5-cent band
+/// with a 1-cent grid, which is a leg resting outside the programme and scoring nothing
+/// while its partner scored. The quote looks two-sided and is not.
 pub fn candidates(input: &BandInput) -> Vec<Decimal> {
     let tick = input.tick;
     if tick <= Decimal::ZERO || input.rewards.max_spread <= Decimal::ZERO {
@@ -262,11 +273,14 @@ pub fn candidates(input: &BandInput) -> Vec<Decimal> {
     let floor = input.min_edge / Decimal::TWO;
     let floor_ticks = (floor / tick).ceil().max(Decimal::ONE);
 
+    // The outermost `h` whose snapped legs both still land inside the band.
+    let ceiling = input.rewards.max_spread - tick;
+
     let mut out = Vec::new();
     let mut multiple = floor_ticks;
     loop {
         let candidate = multiple * tick;
-        if candidate >= input.rewards.max_spread {
+        if candidate > ceiling {
             break;
         }
         out.push(candidate);
@@ -380,30 +394,30 @@ mod tests {
         // min_edge/2 is 0.0025, which rounds up to one tick, so the window runs from
         // 0.01 to the last tick under 0.065.
         let input = michigan(FillCurve::unmeasured());
+        // Up to 0.05, not 0.06: a leg chosen at 0.06 snaps down to as far as 0.07
+        // from fair value, outside the 0.065 band, where it scores nothing.
         assert_eq!(
             candidates(&input),
-            vec![
-                dec!(0.01),
-                dec!(0.02),
-                dec!(0.03),
-                dec!(0.04),
-                dec!(0.05),
-                dec!(0.06)
-            ]
+            vec![dec!(0.01), dec!(0.02), dec!(0.03), dec!(0.04), dec!(0.05)]
         );
     }
 
     #[test]
-    fn a_quote_exactly_at_the_band_edge_is_never_a_candidate() {
-        // w(v) = 0: resting there is eligible and earns nothing, which is adverse
-        // selection bought at full price.
+    fn no_candidate_can_snap_its_legs_outside_the_band() {
+        // Both legs round *down* onto the grid, which moves each away from fair value
+        // by up to a tick. So the outermost usable `h` is `v - tick`, not `v`.
         let input = BandInput {
             rewards: RewardParams::from_venue(dec!(5), qty(dec!(50)), dec!(600)),
             ..michigan(FillCurve::unmeasured())
         };
         let window = candidates(&input);
-        assert!(!window.contains(&dec!(0.05)));
-        assert_eq!(window.last(), Some(&dec!(0.04)));
+        assert_eq!(window.last(), Some(&dec!(0.04)), "0.05 - one tick");
+        for candidate in window {
+            assert!(
+                candidate + input.tick <= input.rewards.max_spread,
+                "{candidate} leaves no room for the snap"
+            );
+        }
     }
 
     #[test]
@@ -422,13 +436,12 @@ mod tests {
     }
 
     #[test]
-    fn a_band_of_one_and_a_half_ticks_still_holds_a_quote() {
-        // The case that caught an over-strict gate in `pm-rewards`: 1.5c on a 1c grid
-        // admits one cent, scoring ((1.5-1)/1.5)^2. Scanner and solver must agree
-        // about which markets are quotable, or the scanner hides work the engine
-        // could do.
+    fn a_band_of_exactly_two_ticks_still_holds_a_quote() {
+        // The boundary case. Two cents on a 1c grid admits exactly one candidate at
+        // one cent, whose snapped legs land at most two cents out -- just inside.
+        // Scanner and solver must agree about which markets are quotable.
         let input = BandInput {
-            rewards: RewardParams::from_venue(dec!(1.5), qty(dec!(50)), dec!(600)),
+            rewards: RewardParams::from_venue(dec!(2), qty(dec!(50)), dec!(600)),
             ..michigan(FillCurve::measured(dec!(1)))
         };
         assert_eq!(candidates(&input), vec![dec!(0.01)]);
@@ -454,8 +467,8 @@ mod tests {
         let input = michigan(FillCurve::unmeasured());
         assert_eq!(
             best_half_spread(&input).half_spread(),
-            Some(dec!(0.06)),
-            "with nothing measured, take the least-exposed eligible position"
+            Some(dec!(0.05)),
+            "with nothing measured, take the least-exposed position that still scores"
         );
     }
 
