@@ -43,7 +43,7 @@ use pm_oms::gate::{FeedHealth, Limits as GateLimits, MarketStatus};
 use pm_rewards::{RestingLevel, RewardParams};
 use pm_signal::{CancelAttribution, FlowTracker, QueueSlot};
 use pm_risk::{Band, BandMachine};
-use pm_strategy::LiveQuote;
+use pm_strategy::{FillCurve, LiveQuote, RungObservation, RungOutcome, fit_fill_curve};
 use pm_venue::{ExecutionVenue, PlaceRequest, TimeInForce};
 use pm_venue_paper::{PaperConfig, PaperMarket, PaperVenue};
 use rust_decimal::Decimal;
@@ -51,6 +51,7 @@ use tokio::time::{MissedTickBehavior, interval, sleep};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::config::{Config, TradingMode};
+use crate::scan::{now_iso, today_iso};
 
 const DECIDE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -58,6 +59,124 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const BOOK_DEPTH: usize = 20;
 /// Ticks between status lines. At 250ms a tick, every 40 seconds.
 const HEARTBEAT_TICKS: u64 = 160;
+/// Where rung lifecycles are recorded for the fill-curve fitter.
+pub const SOAK_DIR: &str = "data/soak";
+/// How long a rung may rest before its time is banked as an observation.
+///
+/// Without this the sample is censored in the worst possible direction. A rung only
+/// ends when something happens to it, and the thing that most often happens is a
+/// **fill** — so recording only on close would collect the hits and silently discard
+/// the hours of peaceful resting, inflating the measured fill rate without bound.
+/// Banking elapsed time keeps the denominator honest.
+const ROLL_AFTER: Duration = Duration::from_secs(900);
+
+/// A rung still on the book: the two legs at one `(market, level)`, and where they were
+/// quoted, so that when they leave we can say what resting there actually cost.
+#[derive(Debug, Clone)]
+struct OpenRung {
+    legs: Vec<pm_core::ClientOrderId>,
+    half_spread: Decimal,
+    max_spread: Decimal,
+    opened_at: LogicalInstant,
+}
+
+/// One finished rung, on the wire. Money and sizes are strings via
+/// `rust_decimal::serde::str`: a float here would quietly round the very distances the
+/// curve is fitted against.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WireRung {
+    at: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    half_spread: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    max_spread: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    resting_seconds: Decimal,
+    /// `neither`, `one_side` or `both`.
+    outcome: String,
+}
+
+impl WireRung {
+    fn outcome(&self) -> Option<RungOutcome> {
+        match self.outcome.as_str() {
+            "neither" => Some(RungOutcome::Neither),
+            "one_side" => Some(RungOutcome::OneSide),
+            "both" => Some(RungOutcome::Both),
+            _ => None,
+        }
+    }
+}
+
+fn outcome_label(outcome: RungOutcome) -> &'static str {
+    match outcome {
+        RungOutcome::Neither => "neither",
+        RungOutcome::OneSide => "one_side",
+        RungOutcome::Both => "both",
+    }
+}
+
+/// Loads every recorded rung and fits a fill curve, or says why it could not.
+///
+/// Logging the refusal matters as much as the fit: a bot silently stuck in cold start
+/// looks exactly like one that chose the band edge on merit, and the two are worth very
+/// different amounts.
+fn fitted_curve() -> Option<FillCurve> {
+    let mut observations = Vec::new();
+    let mut skipped = 0usize;
+    // A missing directory is the first-run case, and it must fall through to the
+    // refusal below rather than returning early. An earlier version used `?` here and
+    // returned `None` without a word -- which is precisely the silence this function
+    // was written to break.
+    let entries = std::fs::read_dir(SOAK_DIR)
+        .into_iter()
+        .flatten()
+        .flatten();
+    for entry in entries {
+        let Ok(contents) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+            match serde_json::from_str::<WireRung>(line) {
+                Ok(wire) => {
+                    if let Some(outcome) = wire.outcome() {
+                        observations.push(RungObservation {
+                            half_spread: wire.half_spread,
+                            max_spread: wire.max_spread,
+                            resting_seconds: wire.resting_seconds,
+                            outcome,
+                        });
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                // A half-written line from a process killed mid-append costs that line,
+                // not the study.
+                Err(_) => skipped += 1,
+            }
+        }
+    }
+
+    match fit_fill_curve(&observations) {
+        Ok(curve) => {
+            tracing::info!(
+                rungs = observations.len(),
+                at_mid = %curve.at_mid,
+                exponent = %curve.exponent,
+                "fitted a fill curve from recorded soaks"
+            );
+            Some(curve)
+        }
+        Err(refusal) => {
+            tracing::info!(
+                rungs = observations.len(),
+                unreadable = skipped,
+                ?refusal,
+                "no fill curve yet -- quoting at the band edge until the soak says otherwise"
+            );
+            None
+        }
+    }
+}
 
 #[derive(serde::Serialize)]
 struct Subscription<'a> {
@@ -87,6 +206,18 @@ struct Runtime {
     /// can tell a trade from a cancel.
     traded_since: BTreeMap<(TokenId, Decimal), Decimal>,
     cancel_attribution: CancelAttribution,
+    /// Local clock minus venue clock, in milliseconds, once a frame has been seen.
+    ///
+    /// `None` until then, and the gate treats that as *unestablished* rather than as
+    /// zero: not knowing the skew and knowing it to be nil are different claims, and
+    /// only one of them is safe to sign an order against.
+    skew_ms: Option<i64>,
+    /// The risk limits the gate enforces, from the configured capital.
+    limits: GateLimits,
+    /// Rungs currently on the book, awaiting an outcome.
+    rungs: BTreeMap<(MarketIndex, u32), OpenRung>,
+    /// Finished rungs not yet flushed to disk.
+    finished: Vec<WireRung>,
     bands: BandMachine,
     clock: SystemClock,
     params: EngineParams,
@@ -126,15 +257,38 @@ pub async fn run(config: &Config, event: EventMeta) -> Result<()> {
         session: Session::new(process_nonce(), capital),
         bands: BandMachine::new(&clock),
         clock,
-        params: EngineParams {
-            max_quote_size: config.max_quote_size,
-            ..EngineParams::default()
+        params: {
+            let mut params = EngineParams {
+                max_quote_size: config.max_quote_size,
+                ..EngineParams::default()
+            };
+            // Earlier soaks teach this one where it is worth resting. Without a fit the
+            // solver parks at the band edge, which is safe and earns almost nothing.
+            if let Some(curve) = fitted_curve() {
+                params.quote.fills = curve;
+            }
+            params
         },
         capital,
         flow: BTreeMap::new(),
         queues: BTreeMap::new(),
         traded_since: BTreeMap::new(),
         cancel_attribution: CancelAttribution::default(),
+        skew_ms: None,
+        rungs: BTreeMap::new(),
+        finished: Vec::new(),
+        limits: GateLimits {
+            // The declared risk limits, not the whole book: `Limits::for_capital` puts
+            // 25% in any one market, and the gate is where that is enforced.
+            per_market_notional: config.limits.per_market_limit(),
+            // The absolute ceiling. The free-capital floor in `decide` is the operating
+            // policy and binds long before this does; this is the backstop for when it
+            // does not.
+            global_notional: config.limits.capital,
+            max_orders_per_market: config.limits.max_orders_per_market,
+            self_cross_guard: Decimal::new(1, 2),
+            max_clock_skew_ms: 1000,
+        },
         idle_census: BTreeMap::new(),
         ticks: 0,
     };
@@ -297,6 +451,7 @@ fn ingest(
 ) {
     match event {
         MarketEvent::Snapshot(snapshot) => {
+            record_skew(runtime, &snapshot.timestamp);
             let token = TokenId::new(&snapshot.asset_id);
             if let Some(tracker) = trackers.get_mut(&token) {
                 tracker.apply_snapshot(*snapshot);
@@ -311,6 +466,7 @@ fn ingest(
         MarketEvent::PriceChanges {
             timestamp, changes, ..
         } => {
+            record_skew(runtime, &timestamp);
             for change in changes {
                 let token = TokenId::new(&change.asset_id);
                 let Some(tracker) = trackers.get_mut(&token) else {
@@ -382,6 +538,7 @@ fn ingest(
             }
         }
         MarketEvent::LastTrade(trade) => {
+            record_skew(runtime, &trade.timestamp);
             let token = TokenId::new(&trade.asset_id);
             if let Some(tracker) = trackers.get_mut(&token) {
                 tracker.record_trade(&trade);
@@ -508,6 +665,8 @@ async fn tick(
     let now = runtime.clock.now();
     let band = step_band(runtime, now);
 
+    close_finished_rungs(runtime, now);
+
     // Reap queue slots whose orders are gone. Without this the map grows for the life
     // of the process and `queue_ahead` starts reporting positions we no longer hold.
     runtime
@@ -544,11 +703,116 @@ async fn tick(
                     .or_default() += 1;
             }
             Decision::Act(outcome) => {
-                execute(runtime, meta, &outcome.plan, now, trackers).await?;
+                execute(runtime, meta, &outcome.plan, now, trackers, outcome.fair_value).await?;
             }
         }
     }
     Ok(())
+}
+
+/// Retires rungs whose legs have all left the book, recording what resting there cost.
+///
+/// The classification is the whole point: a rung that filled on **both** legs left us a
+/// matched complete set worth exactly $1, which is profit. Only the one-sided case is
+/// adverse selection, and only it feeds the fill curve.
+fn close_finished_rungs(runtime: &mut Runtime, now: LogicalInstant) {
+    let ready: Vec<(MarketIndex, u32)> = runtime
+        .rungs
+        .iter()
+        .filter(|(_, rung)| {
+            !rung.legs.is_empty()
+                && rung.legs.iter().all(|cloid| {
+                    runtime
+                        .session
+                        .order(*cloid)
+                        .is_none_or(|record| record.is_terminal())
+                })
+        })
+        .map(|(key, _)| *key)
+        .collect();
+
+    for key in ready {
+        let Some(rung) = runtime.rungs.remove(&key) else {
+            continue;
+        };
+        let filled_legs = rung
+            .legs
+            .iter()
+            .filter(|cloid| {
+                runtime
+                    .session
+                    .order(**cloid)
+                    .is_some_and(|record| !record.filled.is_zero())
+            })
+            .count();
+        let outcome = match filled_legs {
+            0 => RungOutcome::Neither,
+            1 => RungOutcome::OneSide,
+            _ => RungOutcome::Both,
+        };
+        let resting = now.saturating_duration_since(rung.opened_at);
+        runtime.finished.push(WireRung {
+            at: now_iso(),
+            half_spread: rung.half_spread,
+            max_spread: rung.max_spread,
+            resting_seconds: Decimal::from(resting.as_secs()),
+            outcome: outcome_label(outcome).to_string(),
+        });
+    }
+
+    // Bank the elapsed time of rungs that are still resting, so the denominator counts
+    // the quiet hours and not only the eventful minutes.
+    for rung in runtime.rungs.values_mut() {
+        let resting = now.saturating_duration_since(rung.opened_at);
+        if resting < ROLL_AFTER {
+            continue;
+        }
+        runtime.finished.push(WireRung {
+            at: now_iso(),
+            half_spread: rung.half_spread,
+            max_spread: rung.max_spread,
+            resting_seconds: Decimal::from(resting.as_secs()),
+            // It is still there, so nothing has been taken from it in this window. A
+            // fill after the roll belongs to the window it happened in.
+            outcome: outcome_label(RungOutcome::Neither).to_string(),
+        });
+        rung.opened_at = now;
+    }
+
+    if !runtime.finished.is_empty() {
+        flush_rungs(runtime);
+    }
+}
+
+/// Appends finished rungs to today's file.
+///
+/// A failure here costs the measurement, never the run: a full disk must not stop a bot
+/// that is otherwise trading correctly.
+fn flush_rungs(runtime: &mut Runtime) {
+    use std::io::Write;
+
+    let mut body = String::new();
+    for rung in &runtime.finished {
+        match serde_json::to_string(rung) {
+            Ok(line) => {
+                body.push_str(&line);
+                body.push('\n');
+            }
+            Err(error) => tracing::warn!(%error, "could not serialise a rung"),
+        }
+    }
+
+    let written = std::fs::create_dir_all(SOAK_DIR).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{SOAK_DIR}/{}.jsonl", today_iso()))
+            .and_then(|mut file| file.write_all(body.as_bytes()))
+    });
+    match written {
+        Ok(()) => runtime.finished.clear(),
+        Err(error) => tracing::warn!(%error, "could not record rungs; will retry"),
+    }
 }
 
 /// Steps the risk band on the current utilisation.
@@ -650,7 +914,13 @@ async fn execute(
     plan: &pm_strategy::QuotePlan,
     now: pm_core::LogicalInstant,
     trackers: &BTreeMap<TokenId, BookTracker>,
+    fair_value: Decimal,
 ) -> Result<()> {
+    let band = meta
+        .rewards
+        .as_ref()
+        .map(|config| config.max_spread_cents / Decimal::ONE_HUNDRED)
+        .unwrap_or(Decimal::ONE);
     use pm_strategy::Sequencing;
 
     let cancels_first = matches!(plan.sequencing, Sequencing::CancelThenPlace);
@@ -673,7 +943,7 @@ async fn execute(
     let mut refused: Option<String> = None;
 
     for action in &plan.places {
-        let ctx = admit_context(runtime, meta);
+        let ctx = admit_context(runtime, meta, action.quote.market);
         let admitted = runtime
             .session
             .admit(meta.condition_id.clone(), &action.quote, now, &ctx);
@@ -696,6 +966,23 @@ async fn execute(
                         action.quote.size,
                     ),
                 );
+                // Both legs of a rung share a key, so the second simply joins the first.
+                // The distance is measured in YES space, where the two legs agree.
+                let synthetic = pm_core::to_synthetic(
+                    action.quote.outcome,
+                    action.quote.side,
+                    action.quote.price,
+                );
+                let rung = runtime
+                    .rungs
+                    .entry((action.quote.market, action.quote.level))
+                    .or_insert_with(|| OpenRung {
+                        legs: Vec::new(),
+                        half_spread: (fair_value - synthetic.yes_price.get()).abs(),
+                        max_spread: band,
+                        opened_at: now,
+                    });
+                rung.legs.push(cloid);
                 admitted_now.push(cloid);
                 dispatch(runtime, meta, cloid, dispatches).await?;
             }
@@ -852,31 +1139,55 @@ fn build_request(
     })
 }
 
-fn admit_context(runtime: &Runtime, meta: &pm_md::MarketMeta) -> AdmitContext {
+/// What the pre-trade gate is told.
+///
+/// Every field here is measured rather than asserted. An earlier version passed zeroed
+/// notionals, a zero clock skew marked *established*, and a global order count where a
+/// per-market one belongs — which left the last line of defence before real money
+/// unable to refuse almost anything.
+fn admit_context(
+    runtime: &Runtime,
+    meta: &pm_md::MarketMeta,
+    market: MarketIndex,
+) -> AdmitContext {
     AdmitContext {
         grid: meta.grid,
-        limits: GateLimits {
-            per_market_notional: runtime.capital,
-            global_notional: runtime.capital,
-            max_orders_per_market: 12,
-            self_cross_guard: Decimal::new(1, 2),
-            max_clock_skew_ms: 1000,
-        },
+        limits: runtime.limits,
         market: MarketStatus {
             accepting_orders: true,
-            resolving: false,
+            resolving: meta.lifecycle.is_resolving(),
         },
         feeds: FeedHealth {
             market_data_usable: true,
             user_channel_usable: true,
         },
-        market_notional: Usdc::ZERO,
-        global_notional: Usdc::ZERO,
-        open_orders_in_market: runtime.session.open_order_count(),
-        clock_skew_ms: 0,
-        clock_skew_established: true,
-        kill_switch: false,
+        market_notional: runtime.session.market_notional(market),
+        global_notional: runtime.session.global_notional(),
+        open_orders_in_market: runtime.session.open_orders_in_market(market),
+        // Unknown skew reads as unestablished, which the gate refuses on. A signed
+        // order carries timestamps, and signing against a clock we have not checked is
+        // exactly what this gate exists to prevent.
+        clock_skew_ms: runtime.skew_ms.unwrap_or_default(),
+        clock_skew_established: runtime.skew_ms.is_some(),
+        // A latched session means a correctness fault we could not explain. Nothing
+        // new goes out until an operator has looked.
+        kill_switch: runtime.session.is_latched(),
     }
+}
+
+/// Records the gap between our clock and the venue's.
+///
+/// Every frame carries the venue's own epoch-millisecond timestamp, so this costs a
+/// parse and gives the gate the one number it was previously being told to assume.
+fn record_skew(runtime: &mut Runtime, venue_timestamp: &str) {
+    let Ok(venue_ms) = venue_timestamp.trim().parse::<i64>() else {
+        return;
+    };
+    let local_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    runtime.skew_ms = Some(local_ms - venue_ms);
 }
 
 /// A per-process identifier, so orders from a previous run are recognisable as foreign.

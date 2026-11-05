@@ -178,6 +178,55 @@ impl Session {
         })
     }
 
+    /// Resting notional in one market, at the prices we quoted.
+    ///
+    /// What the pre-trade gate's per-market cap is measured against. Derived from the
+    /// order records rather than tracked alongside them, so it cannot drift out of step
+    /// with what is actually resting — a separately maintained counter that disagrees
+    /// with the book is how a position limit stops limiting anything.
+    pub fn market_notional(&self, market: pm_core::MarketIndex) -> Usdc {
+        self.resting_notional(|terms| terms.market == market)
+    }
+
+    /// Resting notional everywhere.
+    pub fn global_notional(&self) -> Usdc {
+        self.resting_notional(|_| true)
+    }
+
+    /// Open orders in one market.
+    ///
+    /// Per market, not globally: the gate's cap is `max_orders_per_market`, and feeding
+    /// it a global count turns a per-market limit into a far tighter book-wide one.
+    pub fn open_orders_in_market(&self, market: pm_core::MarketIndex) -> usize {
+        self.orders
+            .values()
+            .filter(|record| !record.is_terminal())
+            .filter(|record| {
+                self.terms
+                    .get(&record.cloid)
+                    .is_some_and(|terms| terms.market == market)
+            })
+            .count()
+    }
+
+    fn resting_notional(&self, mut wanted: impl FnMut(&OrderTerms) -> bool) -> Usdc {
+        let total: Decimal = self
+            .orders
+            .values()
+            .filter(|record| !record.is_terminal())
+            .filter_map(|record| {
+                let terms = self.terms.get(&record.cloid)?;
+                wanted(terms).then(|| {
+                    terms
+                        .price
+                        .notional(record.remaining(), pm_core::Rounding::AgainstUs)
+                        .get()
+                })
+            })
+            .sum();
+        Usdc::from_decimal(total, pm_core::Rounding::AgainstUs)
+    }
+
     /// Our live orders in one market, in the differ's terms.
     ///
     /// Only non-terminal orders: a filled or cancelled order is not something the

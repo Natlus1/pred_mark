@@ -92,7 +92,7 @@ use rust_decimal::{Decimal, MathematicalOps};
 pub const DEFAULT_FILL_EXPONENT: Decimal = Decimal::from_parts(3, 0, 0, false, 0);
 
 /// Below this the objective is convex and widening becomes impossible.
-const MIN_FILL_EXPONENT: Decimal = Decimal::from_parts(21, 0, 0, false, 1);
+pub(crate) const MIN_FILL_EXPONENT: Decimal = Decimal::from_parts(21, 0, 0, false, 1);
 
 /// How often a quote gets hit on one side only, as a function of its distance.
 ///

@@ -377,7 +377,7 @@ fn record_sweep(config: &Config, sweep: &Sweep) -> Result<()> {
 ///
 /// Seconds are enough: the scan cadence is minutes, and a sub-second field would imply
 /// a precision the measurement does not have.
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -399,7 +399,7 @@ fn iso_from_unix_seconds(seconds: i64) -> String {
     )
 }
 
-fn today_iso() -> String {
+pub(crate) fn today_iso() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

@@ -1,20 +1,21 @@
 # Polymarket reward-floor market making
 
-> **Status as of 2026-11-05.** 479 tests green, clippy clean, nothing committed.
+> **Status as of 2026-11-05.** 490 tests green, clippy clean, and **committed** at last.
 > **The bot runs.** `pm run --event <slug> --capital 1000 --max-quote-size 200`
 > connects, quotes both legs inside the reward band, respects a 40% free-capital floor,
 > and prints an idle census explaining its own silence.
 >
 > **Two things stand between here and live money**, in order:
-> 1. **A long soak** — hours, to measure the one-sided fill rate `λ₁`, its fall-off
->    exponent, and how fast held complete sets drain capital.
+> 1. **A long soak.** The measurement loop is now closed — `run` records every rung's
+>    life to `data/soak/` and fits `λ₁` from it at startup — so this is a matter of
+>    letting it accumulate rather than of building anything.
 > 2. **The ~$20 probe.** Every constant in `RewardParams` is still
 >    `verified_against_venue: false`, and `run` refuses `TradingMode::Live` until that
 >    changes.
 >
-> *(This file was rebuilt on 2026-11-05 after the original was lost — nothing here is
-> committed to git. It records the current state and the findings worth keeping; it is
-> not a verbatim history.)*
+> *(This file was rebuilt on 2026-11-05 after the original was lost to the repo being
+> untracked. It records the current state and the findings worth keeping; it is not a
+> verbatim history.)*
 
 ## The strategy
 
@@ -203,3 +204,65 @@ lone-leg bug, and an aggregate count would have hidden it.
   measured `λ₁` is mostly an attribution assumption and must be reported as such.
 - **`QuotePlan.deferred` near zero.** Steadily nonzero means `replace_ticks` is too
   tight, and raising it is cheaper than buying churn budget.
+
+
+---
+
+## The necessary-fixes pass (2026-11-05)
+
+Three gaps, chosen by what they cost rather than by what was interesting.
+
+### Version control
+
+~24,000 lines across 13 crates were untracked. Two pieces of work had already been lost
+irrecoverably — `FlowTracker` in the concision pass, and an earlier copy of this file.
+Now committed.
+
+### The measurement loop, closed
+
+`FillCurve::unmeasured()` parks every quote at the outermost eligible tick, which is
+right while the fill rate is unknown and costs about **120×** the reward score of a
+quote one tick inside the band. Nothing ever made it known: the only measured curve in
+the tree was in a test.
+
+Now `crates/pm-strategy/src/fit.rs` fits `λ₁(u) = at_mid · u^k` by least squares in log
+space, and `run` records each rung's life to `data/soak/` and fits from it at startup.
+
+**The unit of observation is a rung, not an order** — the two legs at one
+`(market, level)`. A rung filling on *both* legs leaves a matched set worth exactly $1,
+which is profit; counting it as adverse selection would teach the engine to flee the
+thing it exists to do.
+
+Two bugs found while wiring it, both of the same shape — a silence that looks like a
+decision:
+
+- **A missing `data/soak/` returned `None` without a word**, via a `?` on `read_dir`.
+  That is precisely the "silently stuck in cold start" failure the logging was written
+  to prevent. Now the first-run case falls through to a logged refusal
+  (`TooFewRungs { have: 0, need: 200 }`).
+- **Recording only on close censors the sample in the worst direction.** A rung ends
+  when something happens to it, and the most common something is a *fill* — so the
+  collected sample would be the hits, with the quiet hours discarded, inflating the
+  measured rate without bound. Open rungs now bank their elapsed resting time every 15
+  minutes.
+
+The fitter **refuses more readily than it fits**, because a flat or low curve makes the
+engine quote *tighter*: under `MIN_RUNGS`, fewer than two distance buckets (one point
+cannot identify a slope), no one-sided fills at all, or a fitted exponent below the
+venue's own reward exponent — rejected, not clamped.
+
+### The pre-trade gate, made real
+
+`admit_context` had been feeding it constants that disabled most of its checks: zeroed
+notionals so neither cap could bind, a zero clock skew marked *established*, a hardcoded
+`kill_switch: false`, and the **global** open-order count where a per-market one belongs.
+It was also configured four times looser than `Limits::for_capital` declares.
+
+Every figure is now measured — `Session::market_notional`, `global_notional` and
+`open_orders_in_market` derive from the order records rather than from a counter kept
+alongside them, so they cannot drift out of step with what is actually resting. Clock
+skew comes from the venue's own epoch-millisecond timestamp on every frame, and an
+unmeasured clock reads as *unestablished* rather than as zero: not knowing the skew and
+knowing it to be nil are different claims, and only one is safe to sign an order against.
+
+The tests assert the caps now **bind**, which is the whole point of the exercise.

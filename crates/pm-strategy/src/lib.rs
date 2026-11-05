@@ -6,11 +6,14 @@
 
 pub mod band;
 pub mod differ;
+pub mod fit;
 pub mod quote;
 
 pub use band::{
-    BandChoice, BandInput, BandRefusal, FillCurve, best_half_spread, candidates, expected_value,
+    BandChoice, BandInput, BandRefusal, DEFAULT_FILL_EXPONENT, FillCurve, best_half_spread,
+    candidates, expected_value,
 };
+pub use fit::{FitRefusal, RungObservation, RungOutcome, fit_fill_curve};
 
 pub use differ::{
     CancelAction, CancelPreference, CancelReason, DiffContext, DifferParams, LiveQuote,
